@@ -3512,6 +3512,27 @@ inline bool TypeCheck::UsedAfter(VarDef *v) {
     // Components have no source identifier of their own. A later use of
     // their owner conservatively keeps the component's stored views live.
     if (v->componentowner && v->type) v = v->componentowner;
+    if (!usedafter || !(usedafter->at == UsedAfterAt())) return UsedAfterHere(v);
+    if (auto it = usedafter->answers.find(v); it != usedafter->answers.end()) return it->second;
+    auto used = UsedAfterHere(v);
+    usedafter->answers[v] = used;
+    return used;
+}
+
+// Where the shrink being checked stands, as far as UsedAfter can tell two
+// points apart.
+inline TypeCheck::UsedAfterPoint TypeCheck::UsedAfterAt() {
+    UsedAfterPoint p { frames.size(), scopes.size(), blockpos.size(), cur.nodepath.size() };
+    if (!blockpos.empty()) p.idx = blockpos.back().idx;
+    if (!cur.nodepath.empty()) {
+        p.node = cur.nodepath.back().node;
+        p.pos = cur.nodepath.back().pos;
+    }
+    return p;
+}
+
+// UsedAfter, asked anew.
+inline bool TypeCheck::UsedAfterHere(VarDef *v) {
     set<SFunction *> seen;
     auto vframe = FrameOfScope(Depth(v) - 1);
     auto blockfns = OpenBlockFns();

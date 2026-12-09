@@ -393,6 +393,32 @@ struct TypeCheck {
                       const vector<SFunction *> &blockfns);
     bool EscapingContinue(Node *n);
     bool UsedAfter(VarDef *v);
+    bool UsedAfterHere(VarDef *v);
+    // A call that shrinks many arrays judges each shrink in turn at the same
+    // point, asking UsedAfter of the same variables every time, whose answers
+    // no shrink changes. While a UsedAfterScope is open they are kept, for as
+    // long as the question is asked at the point the scope was opened at.
+    struct UsedAfterPoint {
+        size_t frames = 0, scopes = 0, blocks = 0, nodes = 0;
+        size_t idx = 0;              // The innermost open block's statement.
+        Node *node = nullptr;        // The innermost node being checked,
+        int pos = 0;                 // and how many of its operands are.
+        bool operator==(const UsedAfterPoint &) const = default;
+    };
+    UsedAfterPoint UsedAfterAt();
+    struct UsedAfterCache {
+        UsedAfterPoint at;
+        unordered_map<VarDef *, bool> answers;
+    };
+    UsedAfterCache *usedafter = nullptr;
+    struct UsedAfterScope {
+        TypeCheck &tc;
+        UsedAfterCache cache, *saved;
+        UsedAfterScope(TypeCheck &t) : tc(t), cache { t.UsedAfterAt(), {} }, saved(t.usedafter) {
+            tc.usedafter = &cache;
+        }
+        ~UsedAfterScope() { tc.usedafter = saved; }
+    };
 
     // The node being checked and every node it is nested in, innermost last,
     // from the statement being checked outward (CheckStmt, CheckV,
