@@ -3371,21 +3371,31 @@ inline void TypeCheck::CheckStmts(Block *b) {
     blockpos.back().idx = b->stmts.size();
 }
 
+// The nested functions the statements of the open blocks declare, outermost
+// block first, which a name MentionsName meets may call. Collected once per
+// question rather than once per name: no block changes while one is asked.
+inline vector<SFunction *> TypeCheck::OpenBlockFns() {
+    vector<SFunction *> fns;
+    for (auto &bp : blockpos)
+        for (auto st : bp.block->stmts)
+            if (auto fd = Is<FnDecl>(st)) fns.push_back(fd->sf);
+    return fns;
+}
+
 // Whether the code under n names `name`: a variable use, or a nested
 // function whose body does, called or passed as a static function argument
 // (§7.6). Syntactic, so a shadowing declaration counts too, which only errs
-// on the safe side.
-inline bool TypeCheck::MentionsName(Node *n, string_view name, set<SFunction *> &seen) {
+// on the safe side. `blockfns` is OpenBlockFns().
+inline bool TypeCheck::MentionsName(Node *n, string_view name, set<SFunction *> &seen,
+                                    const vector<SFunction *> &blockfns) {
     if (!n) return false;
     auto localfn = [&](string_view fname) {
         auto check = [&](SFunction *sf) {
             return sf->name == fname && sf->body && seen.insert(sf).second &&
-                   MentionsName(sf->body, name, seen);
+                   MentionsName(sf->body, name, seen, blockfns);
         };
         for (auto &[si, sf] : localfns) if (check(sf)) return true;
-        for (auto &bp : blockpos)
-            for (auto st : bp.block->stmts)
-                if (auto fd = Is<FnDecl>(st); fd && check(fd->sf)) return true;
+        for (auto sf : blockfns) if (check(sf)) return true;
         return ForOuterFns((int)frames.size() - 1, [&](const OuterFn &o) { return check(o.sf); });
     };
     if (auto id = Is<Ident>(n)) {
@@ -3393,14 +3403,14 @@ inline bool TypeCheck::MentionsName(Node *n, string_view name, set<SFunction *> 
     }
     if (auto fd = Is<FnDecl>(n)) {
         if (fd->sf->body && seen.insert(fd->sf).second &&
-            MentionsName(fd->sf->body, name, seen))
+            MentionsName(fd->sf->body, name, seen, blockfns))
             return true;
     }
     if (auto c = Is<Call>(n)) {
         if (auto d = Is<Dot>(c->callee); d && localfn(d->name)) return true;
     }
     auto hit = false;
-    n->Children([&](Node *ch) { hit = hit || MentionsName(ch, name, seen); });
+    n->Children([&](Node *ch) { hit = hit || MentionsName(ch, name, seen, blockfns); });
     return hit;
 }
 
@@ -3438,6 +3448,7 @@ static bool EscapingBreak(Node *n) {
 // as UsedAfter is: a field path is resolved by name against v's type.
 inline bool TypeCheck::ExposedLater(VarDef *v) {
     auto vframe = FrameOfScope(Depth(v) - 1);
+    auto blockfns = OpenBlockFns();
     // The type of the field path `n` reads starting at v, or null.
     auto fieldtype = [&](Node *n) -> TypeExpr * {
         vector<string_view> names;
@@ -3462,14 +3473,14 @@ inline bool TypeCheck::ExposedLater(VarDef *v) {
     };
     function<bool(Node *)> exposes = [&](Node *n) -> bool {
         set<SFunction *> seen;
-        if (!n || !MentionsName(n, v->name, seen)) return false;
+        if (!n || !MentionsName(n, v->name, seen, blockfns)) return false;
         if (auto ft = fieldtype(n)) return HoldsPlainRef(ft);
         if (Is<Ident>(n)) return true;
         // A mention by a nested function the node calls, not by its operands.
         auto inchild = false, any = false;
         n->Children([&](Node *ch) {
             set<SFunction *> s;
-            if (!MentionsName(ch, v->name, s)) return;
+            if (!MentionsName(ch, v->name, s, blockfns)) return;
             inchild = true;
             any = any || exposes(ch);
         });
@@ -3503,22 +3514,23 @@ inline bool TypeCheck::UsedAfter(VarDef *v) {
     if (v->componentowner && v->type) v = v->componentowner;
     set<SFunction *> seen;
     auto vframe = FrameOfScope(Depth(v) - 1);
+    auto blockfns = OpenBlockFns();
     auto mentions = [&](Node *n, int fi) {
-        if (NamesFrame(fi, vframe) && MentionsName(n, v->name, seen)) return true;
+        if (NamesFrame(fi, vframe) && MentionsName(n, v->name, seen, blockfns)) return true;
         auto checkenv = [&](FnSpec *env) {
             for (; env; env = env->lexparent) {
                 for (auto &[fname, fb] : env->fnvals) {
                     if (!NamesFrame(LexFrame(fb), vframe)) continue;
                     set<SFunction *> fseen;
-                    if (!MentionsName(n, fname, fseen)) continue;
-                    if (fb.fv && MentionsName(fb.fv->body, v->name, seen)) return true;
+                    if (!MentionsName(n, fname, fseen, blockfns)) continue;
+                    if (fb.fv && MentionsName(fb.fv->body, v->name, seen, blockfns)) return true;
                     if (fb.named && fb.named->body && seen.insert(fb.named).second &&
-                        MentionsName(fb.named->body, v->name, seen))
+                        MentionsName(fb.named->body, v->name, seen, blockfns))
                         return true;
                     if (fb.set)
                         for (auto sf : *fb.set)
                             if (sf->body && seen.insert(sf).second &&
-                                MentionsName(sf->body, v->name, seen))
+                                MentionsName(sf->body, v->name, seen, blockfns))
                                 return true;
                 }
             }

@@ -388,7 +388,9 @@ struct TypeCheck {
     void ExpandInitializers(vector<FieldInit> &inits);
     void ExpandArms(vector<MatchArm> &arms);
     bool IsValuelessTail(const Node *n);
-    bool MentionsName(Node *n, string_view name, set<SFunction *> &seen);
+    vector<SFunction *> OpenBlockFns();
+    bool MentionsName(Node *n, string_view name, set<SFunction *> &seen,
+                      const vector<SFunction *> &blockfns);
     bool EscapingContinue(Node *n);
     bool UsedAfter(VarDef *v);
 
